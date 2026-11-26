@@ -13,16 +13,25 @@ Vpravo sú grafy:
 Automatické zvyšovanie sily: keď bot uhrá aspoň 50 % z posledných 10 partií
 na danej úrovni, Stockfish sa zosilní o 100 Elo.
 
+Ochrana pred pokazením (prvá verzia tréningu ukázala, že učenie len z partií
+proti silnejšiemu súperovi postupne znižuje hodnotu pešiaka a bot slabne):
+- po každej partii so Stockfishom odohrá bot niekoľko rýchlych partií sám so sebou
+  (samohra ako v trening.py), ktoré držia rozumné hodnoty figúrok
+- kontrolné body: každých 20 partií sa spočíta výkon bota v Elo. Najlepšie váhy sa
+  uložia do vahy_najlepsie.json a keď výkon klesne o viac ako 150 Elo pod najlepší,
+  tréning sa k najlepším váham vráti
+- pri každom štarte sa váhy zálohujú do priečinka zalohy/ (s dátumom, nič sa neprepisuje)
+
 Ovládanie: medzerník alebo tlačidlo Pauza, tlačidlá Elo - / Elo +, Auto Elo zap/vyp.
-Pri štarte sa váhy zálohujú do vahy_zaloha.json.
 
 Spustenie:  python trening_okno.py
             python trening_okno.py --cas 1.0 --cas-sf 0.3    (bot premýšľa dlhšie)
-            python trening_okno.py --od-zaciatku             (vymaže históriu grafov)
+            python trening_okno.py --od-zaciatku             (vymaže históriu grafov a najlepší výkon)
 Potrebuje Stockfish (priečinok stockfish/) a python-chess.
 """
 
 import argparse
+import copy
 import json
 import math
 import os
@@ -41,7 +50,8 @@ from pravidla import novy_stav, vsetky_tahy, urob_tah, koniec_hry
 
 PRIECINOK = os.path.dirname(os.path.abspath(__file__))
 CESTA_VAH = os.path.join(PRIECINOK, "vahy.json")
-CESTA_ZALOHY = os.path.join(PRIECINOK, "vahy_zaloha.json")
+PRIECINOK_ZALOH = os.path.join(PRIECINOK, "zalohy")
+CESTA_NAJLEPSICH = os.path.join(PRIECINOK, "vahy_najlepsie.json")
 CESTA_HISTORIE = os.path.join(PRIECINOK, "trening_stockfish.json")
 
 STVOREC = 80
@@ -75,23 +85,32 @@ class Zdielane:
         self.pauza = False
         self.bezi = True
         self.sprava = ""                 # text do stavového riadku (napr. chyba)
+        self.najlepsi_vykon = None       # najlepší výkon bota v Elo (z jedného kontrolného bloku)
+        self.v_bloku = 0                 # koľko partií je odohraných v aktuálnom kontrolnom bloku
+        self.samohra_partii = 0          # koľko partií samohry sa odohralo v tomto spustení
+        self.navraty = 0                 # koľkokrát sa tréning vrátil k najlepším váham
 
 
-def odhad_elo(historia, poslednych=20):
-    """Výkon nášho bota z posledných partií: priemerné Elo súpera + korekcia podľa skóre.
+def vykon_elo(zaznamy):
+    """Výkon bota v Elo: priemerné Elo súpera + korekcia podľa skóre.
     Je to rovnaký vzorec, aký sa používa pri výpočte "performance rating"."""
-    zaznamy = historia[-poslednych:]
-    if len(zaznamy) < 6:
-        return None
     skore = sum(z["vysledok"] for z in zaznamy) / len(zaznamy)
     skore = min(0.95, max(0.05, skore))      # pri 0 % alebo 100 % by vyšla nekonečná hodnota
     priemer_super = sum(z["elo_sf"] for z in zaznamy) / len(zaznamy)
     return round(priemer_super + 400 * math.log10(skore / (1 - skore)))
 
 
+def odhad_elo(historia, poslednych=20):
+    """Výkon z posledných partií (na graf a do hlavičky)."""
+    zaznamy = historia[-poslednych:]
+    if len(zaznamy) < 6:
+        return None
+    return vykon_elo(zaznamy)
+
+
 def uloz_historiu(zdielane):
     with zdielane.zamok:
-        data = {"elo": zdielane.elo, "historia": list(zdielane.historia)}
+        data = {"elo": zdielane.elo, "najlepsi_vykon": zdielane.najlepsi_vykon, "historia": list(zdielane.historia)}
     docasny = CESTA_HISTORIE + ".tmp"
     with open(docasny, "w", encoding="utf-8") as subor:
         json.dump(data, subor, ensure_ascii=False)
@@ -152,9 +171,31 @@ def hraj_partiu(zdielane, sf, tabulka, nasa_farba, args, nahoda):
     return pozicie, 0.5                          # príliš dlhá partia = remíza
 
 
-def treningove_vlakno(zdielane, sf, vahy, priemer, args):
+def samohra(vahy, args, nahoda):
+    """Niekoľko rýchlych partií bota proti sebe samému (rovnako ako v trening.py).
+    Držia rozumné hodnoty figúrok, aby ich partie proti silnejšiemu Stockfishu
+    nepokrivili, napríklad aby bot nezačal podceňovať pešiakov."""
+    tabulka = ai.priprav_tabulku(vahy)
+    for _ in range(args.samohra):
+        pozicie, z_bieleho, _ = trening.hraj_partiu((tabulka, 0.1, 200, nahoda.random()))
+        trening.uc_sa_z_partie(vahy, pozicie, z_bieleho, args.alfa, 0.7)
+        vahy["partii"] = vahy.get("partii", 0) + 1
+
+
+def nahrad(ciel, zdroj):
+    """Prepíše obsah slovníka váh kópiou iného (počítadlo partií ostane)."""
+    partii = ciel.get("partii", 0)
+    ciel.clear()
+    ciel.update(copy.deepcopy(zdroj))
+    ciel["partii"] = partii
+
+
+def treningove_vlakno(zdielane, sf, vahy, priemer, najlepsie, args):
     nahoda = random.Random()
     tabulka = ai.priprav_tabulku(priemer)
+    blok = []                                                   # partie aktuálneho kontrolného bloku
+    zaciatok_bloku = (copy.deepcopy(vahy), copy.deepcopy(priemer))   # váhy, s ktorými blok začal
+
     while zdielane.bezi:
         with zdielane.zamok:
             nasa_farba = "w" if len(zdielane.historia) % 2 == 0 else "b"    # farby sa striedajú
@@ -172,21 +213,50 @@ def treningove_vlakno(zdielane, sf, vahy, priemer, args):
         pozicie, z_bieleho = vysledok
         nase_skore = z_bieleho if nasa_farba == "w" else 1 - z_bieleho
 
-        # učenie: TD(lambda) z celej partie (pozície bieleho aj čierneho), potom priemer váh
+        # 1) učenie z partie so Stockfishom: TD(lambda) z pozícií bieleho aj čierneho
         trening.uc_sa_z_partie(vahy, pozicie, z_bieleho, args.alfa, 0.7)
         vahy["partii"] = vahy.get("partii", 0) + 1
+        # 2) samohra, ktorá drží hodnoty figúrok v rozumných medziach
+        if args.samohra > 0:
+            samohra(vahy, args, nahoda)
+            zdielane.samohra_partii += args.samohra
+        # 3) priemer váh - s ním bot hrá ďalšiu partiu
         trening.posun_priemer(priemer, vahy, 1 / args.okno_priemeru)
+
+        hodnoty, _ = trening.hodnoty_figurok(priemer)
+        zaznam = {
+            "elo_sf": elo,
+            "vysledok": nase_skore,
+            "farba": nasa_farba,
+            "hodnoty": {t: round(hodnoty[t], 3) for t in "nbrq"},
+        }
+
+        # 4) kontrolný bod: porovnaj výkon posledného bloku partií s najlepším
+        blok.append(zaznam)
+        if len(blok) >= args.kontrola:
+            vykon = vykon_elo(blok)
+            if zdielane.najlepsi_vykon is None or vykon > zdielane.najlepsi_vykon:
+                # najlepšie sú váhy, s ktorými blok začal (s nimi bot tento výkon dosiahol)
+                najlepsie[0], najlepsie[1] = zaciatok_bloku
+                trening.uloz(najlepsie[0], najlepsie[1], CESTA_NAJLEPSICH)
+                zdielane.najlepsi_vykon = vykon
+                zdielane.sprava = f"Nový najlepší výkon ~{vykon} Elo, váhy uložené do vahy_najlepsie.json"
+            elif vykon < zdielane.najlepsi_vykon - args.tolerancia and najlepsie[0] is not None:
+                nahrad(vahy, najlepsie[0])
+                nahrad(priemer, najlepsie[1])
+                zdielane.navraty += 1
+                zdielane.sprava = (f"Výkon klesol na ~{vykon} Elo (najlepší ~{zdielane.najlepsi_vykon}), "
+                                   f"vraciam najlepšie váhy")
+                zaznam["navrat"] = True
+            blok = []
+            zaciatok_bloku = (copy.deepcopy(vahy), copy.deepcopy(priemer))
+        zdielane.v_bloku = len(blok)
+
         trening.uloz(vahy, priemer, CESTA_VAH)
         tabulka = ai.priprav_tabulku(priemer)              # ďalšiu partiu hrá s novými váhami
 
-        hodnoty, _ = trening.hodnoty_figurok(priemer)
         with zdielane.zamok:
-            zdielane.historia.append({
-                "elo_sf": elo,
-                "vysledok": nase_skore,
-                "farba": nasa_farba,
-                "hodnoty": {t: round(hodnoty[t], 3) for t in "nbrq"},
-            })
+            zdielane.historia.append(zaznam)
             zdielane.vysledky_urovne.append(nase_skore)
             # automatické zosilnenie Stockfishu
             posledne = zdielane.vysledky_urovne[-args.okno:]
@@ -344,10 +414,13 @@ def main():
     parser.add_argument("--cas-sf", type=float, default=0.2, help="sekundy na ťah pre Stockfish")
     parser.add_argument("--elo", type=int, default=None, help="začiatočné Elo Stockfishu")
     parser.add_argument("--krok", type=int, default=100, help="o koľko zvýšiť Elo po úspechu")
-    parser.add_argument("--okno", type=int, default=10, help="z koľkých partií sa počíta úspech (50 %)")
-    parser.add_argument("--alfa", type=float, default=0.005, help="rýchlosť učenia")
+    parser.add_argument("--okno", type=int, default=10, help="z koľkých partií sa počíta úspech (50 %%)")
+    parser.add_argument("--alfa", type=float, default=0.002, help="rýchlosť učenia")
     parser.add_argument("--okno-priemeru", type=int, default=50, help="z koľkých partií sa robí priemer váh")
-    parser.add_argument("--od-zaciatku", action="store_true", help="vymazať históriu grafov a začať od najnižšieho Elo")
+    parser.add_argument("--samohra", type=int, default=10, help="partie samohry po každej partii so Stockfishom (0 = vypnuté)")
+    parser.add_argument("--kontrola", type=int, default=20, help="po koľkých partiách sa porovnáva výkon s najlepším")
+    parser.add_argument("--tolerancia", type=int, default=150, help="o koľko Elo môže výkon klesnúť pod najlepší")
+    parser.add_argument("--od-zaciatku", action="store_true", help="vymazať históriu grafov a najlepší výkon, začať od najnižšieho Elo")
     args = parser.parse_args()
 
     sf = stockfish_hrac.spusti_stockfish()
@@ -355,9 +428,12 @@ def main():
         print("Bez Stockfishu sa tréning nedá spustiť.")
         return
 
-    # váhy: pokračujeme z vahy.json (záloha pre istotu), inak od nuly
+    # váhy: pokračujeme z vahy.json, inak od nuly. Záloha s dátumom, nič sa neprepisuje.
     if os.path.exists(CESTA_VAH):
-        shutil.copyfile(CESTA_VAH, CESTA_ZALOHY)
+        os.makedirs(PRIECINOK_ZALOH, exist_ok=True)
+        meno = time.strftime("vahy_%Y-%m-%d_%H-%M-%S.json")
+        shutil.copyfile(CESTA_VAH, os.path.join(PRIECINOK_ZALOH, meno))
+        print(f"Záloha váh: zalohy/{meno}")
     vahy, priemer = trening.nacitaj(CESTA_VAH)
     if vahy is None:
         print("vahy.json neexistuje, začínam od nulových váh (bot bude spočiatku veľmi slabý).")
@@ -372,6 +448,12 @@ def main():
             data = json.load(subor)
         zdielane.historia = data.get("historia", [])
         zdielane.elo = data.get("elo", sf.min_elo)
+        zdielane.najlepsi_vykon = data.get("najlepsi_vykon")
+    najlepsie = [None, None]                         # [váhy, priemer] s najlepším výkonom
+    if zdielane.najlepsi_vykon is not None:
+        najlepsie[0], najlepsie[1] = trening.nacitaj(CESTA_NAJLEPSICH)
+        if najlepsie[0] is None:
+            zdielane.najlepsi_vykon = None           # súbor chýba, začneme merať odznova
     if args.elo is not None:
         zdielane.elo = args.elo
     zdielane.elo = max(sf.min_elo, min(sf.max_elo, zdielane.elo))
@@ -386,14 +468,14 @@ def main():
     maly = pygame.font.SysFont("Arial", 16)
 
     x0 = DOSKA + 30
-    pauza_btn = pygame.Rect(x0, 82, 120, 34)
-    minus_btn = pygame.Rect(x0 + 130, 82, 100, 34)
-    plus_btn = pygame.Rect(x0 + 240, 82, 100, 34)
-    auto_btn = pygame.Rect(x0 + 350, 82, 240, 34)
-    graf1 = pygame.Rect(x0 + 60, 165, SIRKA - x0 - 80, 215)
+    pauza_btn = pygame.Rect(x0, 98, 120, 32)
+    minus_btn = pygame.Rect(x0 + 130, 98, 100, 32)
+    plus_btn = pygame.Rect(x0 + 240, 98, 100, 32)
+    auto_btn = pygame.Rect(x0 + 350, 98, 240, 32)
+    graf1 = pygame.Rect(x0 + 60, 188, SIRKA - x0 - 80, 192)
     graf2 = pygame.Rect(x0 + 60, 460, SIRKA - x0 - 80, 195)
 
-    vlakno = threading.Thread(target=treningove_vlakno, args=(zdielane, sf, vahy, priemer, args), daemon=True)
+    vlakno = threading.Thread(target=treningove_vlakno, args=(zdielane, sf, vahy, priemer, najlepsie, args), daemon=True)
     vlakno.start()
 
     while zdielane.bezi:
@@ -445,13 +527,16 @@ def main():
         odhad = odhad_elo(historia)
         odhad_text = f"~{odhad}" if odhad is not None else "?"
         na_urovni = f"{sum(uroven):g}/{len(uroven)}" if uroven else "0/0"
-        text(screen, font, f"Stockfish {elo} Elo   |   na tejto úrovni {na_urovni}   |   odhad Elo bota {odhad_text}", x0, 48)
+        text(screen, font, f"Stockfish {elo} Elo   |   na tejto úrovni {na_urovni}   |   odhad Elo bota {odhad_text}", x0, 44)
+        najlepsi_text = f"~{zdielane.najlepsi_vykon}" if zdielane.najlepsi_vykon is not None else "?"
+        text(screen, maly, f"najlepší výkon {najlepsi_text}   |   do kontroly {args.kontrola - zdielane.v_bloku}   |   "
+                           f"partie samohry: {zdielane.samohra_partii}   |   návraty k najlepším: {zdielane.navraty}", x0, 72)
         nakresli_tlacidlo(screen, font, pauza_btn, "Pokračuj" if zdielane.pauza else "Pauza", zdielane.pauza)
         nakresli_tlacidlo(screen, font, minus_btn, f"Elo -{args.krok}")
         nakresli_tlacidlo(screen, font, plus_btn, f"Elo +{args.krok}")
         nakresli_tlacidlo(screen, font, auto_btn, "Auto Elo: " + ("zapnuté" if zdielane.auto_elo else "vypnuté"), zdielane.auto_elo)
         if zdielane.sprava:
-            text(screen, maly, zdielane.sprava, x0, 122, (255, 220, 0))
+            text(screen, maly, zdielane.sprava, x0, 136, (255, 220, 0))
 
         # graf 1: hodnoty figúrok
         serie = [(NAZVY[t], FARBY_FIGUROK[t], [z["hodnoty"][t] for z in historia]) for t in "nbrq"]
@@ -463,8 +548,11 @@ def main():
         odhady = [odhad_elo(historia[:i + 1]) for i in range(len(historia))]
         serie = [("Elo Stockfishu", (255, 170, 60), [z["elo_sf"] for z in historia]),
                  ("odhad Elo bota (posl. 20 partií)", (90, 200, 255), odhady)]
-        nakresli_graf(screen, (font, maly), graf2, serie, "Sila súpera a odhad sily bota",
-                      "odohrané partie", "Elo")
+        referencie = {}
+        if zdielane.najlepsi_vykon is not None:
+            referencie[(120, 220, 120)] = zdielane.najlepsi_vykon
+        nakresli_graf(screen, (font, maly), graf2, serie, "Sila súpera a odhad sily bota (zelená = najlepší výkon)",
+                      "odohrané partie", "Elo", referencie)
 
         pygame.display.flip()
 

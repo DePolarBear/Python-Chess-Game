@@ -118,12 +118,27 @@ python trening_okno.py
 Opens a window where our learned bot plays Stockfish game after game:
 
 - the current game is shown live on the board
-- after every game the bot learns from it (the same TD(lambda) as `trening.py`) and `vahy.json` is saved right away, so `PC naučený` in the game always uses the latest weights (a backup is written to `vahy_zaloha.json` on start)
+- after every game the bot learns from it (the same TD(lambda) as `trening.py`) and `vahy.json` is saved right away, so `PC naučený` in the game always uses the latest weights (on every start a dated backup is written to `zalohy/`)
 - graphs show the learned piece values over time (dashed lines = textbook values) and Stockfish's Elo together with the bot's estimated Elo (performance rating over the last 20 games)
 - **automatic difficulty (curriculum)**: when the bot scores at least 50 % in the last 10 games at the current level, Stockfish gets 100 Elo stronger. `Elo -` / `Elo +` change it by hand, `Pauza` (or space) pauses.
 - the history is kept in `trening_stockfish.json`, so the graphs continue next time (`--od-zaciatku` starts them over)
 
-Options: `--cas` (seconds per move for our bot, default 0.5), `--cas-sf` (Stockfish, default 0.2), `--elo`, `--krok`, `--okno`, `--alfa`. Learning from games against a stronger opponent is slow, because at first the bot mostly loses; fast self-play training stays in `trening.py`.
+**Lesson from the first run:** learning only from games against a stronger opponent slowly broke the evaluation. The bot was often a pawn or two up and still lost (Stockfish gives pawns for activity), so TD learning concluded that pawns are worth little: after 140 games the pawn weight dropped from 0.23 to 0.14, the queen grew to about 29 pawns relative to it, and the bot's performance fell from about 1400 to about 1250. Three safeguards were added:
+
+- **mixing with self-play** - after every game against Stockfish the bot plays a few fast games against itself (`--samohra`, default 10), which keep the piece values sane; plus a smaller learning rate (`--alfa 0.002`)
+- **checkpoints** - every 20 games (`--kontrola`) the bot's performance rating is computed; the best weights are saved to `vahy_najlepsie.json`, and if performance drops more than 150 Elo below the best (`--tolerancia`), training goes back to the best weights
+- **dated backups** in `zalohy/` that are never overwritten
+
+Quick check (80 games against Stockfish 1320 with very short thinking time, starting from the self-play weights, raw pawn weight):
+
+| Setup | Pawn weight after 80 games | Queen in pawns |
+|---|---|---|
+| only Stockfish games, `--alfa 0.005` (first version) | 0.24 -> 0.15 | ~28 |
+| + 10 self-play games per Stockfish game, `--alfa 0.002` (new defaults) | 0.24 -> 0.24 | ~10 |
+
+With `--alfa 0.005` the drift came back after about 40 games even with self-play mixing, so the smaller learning rate matters too. These are single runs, so take them as a sanity check, not a precise measurement.
+
+Options: `--cas` (seconds per move for our bot, default 0.5), `--cas-sf` (Stockfish, default 0.2), `--elo`, `--krok`, `--okno`, `--alfa`, `--samohra`, `--kontrola`, `--tolerancia`. Learning from games against a stronger opponent is slow, because at first the bot mostly loses; fast self-play training stays in `trening.py`.
 
 ## Requirements
 
@@ -195,7 +210,7 @@ The board is represented as a list of 8 lists of 8 characters. Uppercase letters
 - `databaza.py` - opening book lookup and the Lichess endgame tablebase
 - `vyrob_knihu.py` - builds `kniha.bin` (Polyglot opening book) and `otvorenia.json` (opening names)
 - `stockfish_hrac.py` - finds and runs Stockfish over UCI, sets its Elo
-- `trening_okno.py` - training against Stockfish with live board, graphs and automatic Elo increase
+- `trening_okno.py` - training against Stockfish with live board, graphs, automatic Elo increase, self-play mixing and checkpoints
 
 ## Possible future improvements
 
