@@ -5,6 +5,7 @@ import pygame
 
 import ai
 import databaza
+import stockfish_hrac
 from pravidla import novy_stav, vsetky_tahy, urob_tah, je_sach, koniec_hry, farba_figurky
 
 pygame.init()
@@ -16,6 +17,8 @@ PANEL = 200                  # šírka bočného panelu
 SIRKA = DOSKA + PANEL        # celková šírka okna
 VYSKA = DOSKA                # výška okna = výška dosky
 CAS_NA_TAH = 1.5             # koľko sekúnd premýšľa počítač nad jedným ťahom
+CAS_STOCKFISH = 0.5          # koľko sekúnd premýšľa Stockfish
+KROK_ELO = 100               # o koľko sa mení sila Stockfishu tlačidlami - a +
 
 # Farby políčok (RGB)
 SVETLA = (240, 217, 181)        # svetlé pole
@@ -58,8 +61,13 @@ naucene_vahy = ai.nacitaj_vahy(os.path.join(PRIECINOK, "vahy.json"))
 if naucene_vahy is not None:
     tabulky_pc["naucny"] = ai.priprav_tabulku(naucene_vahy)
 
+# Stockfish (ak je stiahnutý v priečinku stockfish/ a je nainštalovaný python-chess)
+sf = stockfish_hrac.spusti_stockfish()
+
 MOZNOSTI_HRACA = ["clovek"] + list(tabulky_pc.keys())     # medzi týmito sa prepína tlačidlom
-NAZVY_HRACOV = {"clovek": "Človek", "rucny": "PC ručný", "naucny": "PC naučený"}
+if sf is not None:
+    MOZNOSTI_HRACA.append("stockfish")
+NAZVY_HRACOV = {"clovek": "Človek", "rucny": "PC ručný", "naucny": "PC naučený", "stockfish": "Stockfish"}
 
 
 def nakresli_dosku():
@@ -189,12 +197,23 @@ def nakresli_cas():
     ty = restart_btn.centery - text_btn.get_height() // 2
     screen.blit(text_btn, (tx, ty))
 
+def nakresli_elo(farba, minus_btn, plus_btn):
+    # pod tlačidlom Stockfishu: [-] Elo [+]
+    if hraci[farba] != "stockfish":
+        return
+    nakresli_tlacidlo(minus_btn, "-")
+    nakresli_tlacidlo(plus_btn, "+")
+    obr = mini_pismo.render(f"Elo {sf_elo[farba]}", True, (255, 255, 255))
+    screen.blit(obr, (DOSKA + PANEL // 2 - obr.get_width() // 2, minus_btn.centery - obr.get_height() // 2))
+
 def nakresli_hracov():
     # kto hrá za čierneho (hore) a za bieleho (dole) - kliknutím sa prepína
     nakresli_text_v_paneli("Čierny:", cierny_btn.top - 32)
     nakresli_tlacidlo(cierny_btn, NAZVY_HRACOV[hraci["b"]])
+    nakresli_elo("b", cierny_minus, cierny_plus)
     nakresli_text_v_paneli("Biely:", biely_btn.top - 32)
     nakresli_tlacidlo(biely_btn, NAZVY_HRACOV[hraci["w"]])
+    nakresli_elo("w", biely_minus, biely_plus)
 
     # odkiaľ bol posledný ťah počítača (kniha otvorení, databáza koncoviek, alebo minimax)
     if posledny_zdroj is not None:
@@ -204,9 +223,9 @@ def nakresli_hracov():
     pc_na_tahu = hraci[stav.na_tahu] != "clovek"
     if pc_na_tahu and pc_vlakno is not None and pc_vlakno.is_alive() and koniec is None:
         if stav.na_tahu == "b":
-            nakresli_text_v_paneli("PC premýšľa...", cierny_btn.bottom + 10, (255, 220, 0))
+            nakresli_text_v_paneli("PC premýšľa...", cierny_minus.bottom + 8, (255, 220, 0))
         else:
-            nakresli_text_v_paneli("PC premýšľa...", biely_btn.bottom + 10, (255, 220, 0))
+            nakresli_text_v_paneli("PC premýšľa...", biely_btn.top - 66, (255, 220, 0))
 
 def vykonaj_tah(tah):
     # global = meníme premenné z hlavnej časti programu, nie nové lokálne
@@ -227,9 +246,16 @@ def vykonaj_tah(tah):
     elif vysledok == "material":
         koniec = "REMIZA - malo figurok"
 
-def pc_premysla(kopia_stavu, tabulka, vysledok):
+def pc_premysla(kopia_stavu, hrac, elo, vysledok):
     # beží v samostatnom vlákne, aby okno počas premýšľania nezamrzlo
-    # 1) kniha otvorení, 2) databáza koncoviek na Lichess, 3) až potom vlastné premýšľanie
+    if hrac == "stockfish":
+        sf.nastav_elo(elo)
+        vysledok["zdroj"] = f"Stockfish, Elo {elo}"
+        vysledok["tah"] = sf.tah(kopia_stavu, CAS_STOCKFISH)
+        return
+
+    # náš bot: 1) kniha otvorení, 2) databáza koncoviek na Lichess, 3) až potom vlastné premýšľanie
+    tabulka = tabulky_pc[hrac]
     tah = databaza.tah_z_knihy(kopia_stavu)
     if tah is not None:
         vysledok["zdroj"] = "kniha otvorení"
@@ -261,7 +287,11 @@ otvorenie = None        # názov otvorenia, ak je pozícia v databáze pomenovan
 koniec = None      # kým hra beží; keď skončí, dáme sem text výsledku
 
 # kto hrá za ktorú farbu: "clovek", "rucny" alebo "naucny"
-hraci = {"w": "clovek", "b": MOZNOSTI_HRACA[-1]}
+hraci = {"w": "clovek", "b": "naucny" if "naucny" in tabulky_pc else "rucny"}
+if sf is not None:
+    sf_elo = {"w": sf.min_elo, "b": sf.min_elo}     # sila Stockfishu za každú farbu
+else:
+    sf_elo = {"w": 0, "b": 0}
 pc_vlakno = None       # vlákno, v ktorom práve premýšľa počítač
 pc_vysledok = {}       # sem vlákno zapíše vybraný ťah
 pc_pre_stav = None     # pre ktorý stav počítač premýšľa (keby medzitým niekto dal Restart)
@@ -269,6 +299,11 @@ pc_pre_stav = None     # pre ktorý stav počítač premýšľa (keby medzitým 
 restart_btn = pygame.Rect(DOSKA + PANEL // 2 - 80, VYSKA // 2 - 25, 160, 50)
 cierny_btn = pygame.Rect(DOSKA + 10, 150, PANEL - 20, 44)
 biely_btn = pygame.Rect(DOSKA + 10, VYSKA - 180, PANEL - 20, 44)
+# malé tlačidlá na silu Stockfishu (pod tlačidlom hráča, kreslia sa len pri Stockfishe)
+cierny_minus = pygame.Rect(DOSKA + 10, cierny_btn.bottom + 6, 36, 32)
+cierny_plus = pygame.Rect(DOSKA + PANEL - 46, cierny_btn.bottom + 6, 36, 32)
+biely_minus = pygame.Rect(DOSKA + 10, biely_btn.bottom + 6, 36, 32)
+biely_plus = pygame.Rect(DOSKA + PANEL - 46, biely_btn.bottom + 6, 36, 32)
 
 while running:
     ms = clock.tick(60)
@@ -295,6 +330,12 @@ while running:
                 index = MOZNOSTI_HRACA.index(hraci[farba])
                 hraci[farba] = MOZNOSTI_HRACA[(index + 1) % len(MOZNOSTI_HRACA)]
                 vybrane = None
+            elif sf is not None and (cierny_minus.collidepoint(mysx, mysy) or cierny_plus.collidepoint(mysx, mysy)) and hraci["b"] == "stockfish":
+                zmena = KROK_ELO if cierny_plus.collidepoint(mysx, mysy) else -KROK_ELO
+                sf_elo["b"] = max(sf.min_elo, min(sf.max_elo, sf_elo["b"] + zmena))
+            elif sf is not None and (biely_minus.collidepoint(mysx, mysy) or biely_plus.collidepoint(mysx, mysy)) and hraci["w"] == "stockfish":
+                zmena = KROK_ELO if biely_plus.collidepoint(mysx, mysy) else -KROK_ELO
+                sf_elo["w"] = max(sf.min_elo, min(sf.max_elo, sf_elo["w"] + zmena))
             elif koniec is None and hraci[stav.na_tahu] == "clovek":
                 stlpec = mysx // STVOREC
                 riadok = mysy // STVOREC
@@ -313,9 +354,8 @@ while running:
         if pc_vlakno is None:
             pc_vysledok = {}
             pc_pre_stav = stav
-            tabulka = tabulky_pc[hraci[stav.na_tahu]]
             # počítač dostane kópiu, aby pri skúšaní ťahov nemenil dosku, ktorú práve kreslíme
-            pc_vlakno = threading.Thread(target=pc_premysla, args=(stav.kopia(), tabulka, pc_vysledok), daemon=True)
+            pc_vlakno = threading.Thread(target=pc_premysla, args=(stav.kopia(), hraci[stav.na_tahu], sf_elo[stav.na_tahu], pc_vysledok), daemon=True)
             pc_vlakno.start()
         elif not pc_vlakno.is_alive():
             if pc_pre_stav is stav and pc_vysledok.get("tah") is not None:
@@ -354,3 +394,5 @@ while running:
     pygame.display.flip()
 
 pygame.quit()
+if sf is not None:
+    sf.zavri()

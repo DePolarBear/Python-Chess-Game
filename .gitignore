@@ -1,0 +1,5 @@
+__pycache__/
+*.tmp
+# Stockfish si každý stiahne sám (súbor má desiatky MB)
+stockfish*/
+vahy_zaloha.json

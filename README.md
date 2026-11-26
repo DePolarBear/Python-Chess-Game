@@ -101,12 +101,37 @@ python -m pip install chess      # needed for the opening book
 python vyrob_knihu.py            # regenerate kniha.bin and otvorenia.json (downloads the data from GitHub)
 ```
 
+## Stockfish as an opponent
+
+[Stockfish](https://stockfishchess.org/) can be selected as a player too (`Biely:` / `Čierny:` buttons). Its strength is limited with the UCI options `UCI_LimitStrength` + `UCI_Elo` and adjusted with the small `-` / `+` buttons in 100 Elo steps (Stockfish 16+ allows 1320 to 3190). So you can play against it yourself or let our bot play against it.
+
+Setup: download Stockfish from [stockfishchess.org/download](https://stockfishchess.org/download/) and unzip it anywhere inside the game folder (the program searches subfolders for the executable, and also the PATH). Stockfish is a separate GPL program that we only talk to over UCI via python-chess; it is not part of this repository (`stockfish*/` is in `.gitignore`).
+
+First quick test (6 games each, our bot 1 s per move, Stockfish 0.3 s per move at Elo 1320): hand-tuned bot 3.5 : 2.5, learned bot 1 : 5. Too few games for a precise number, but it puts the hand-tuned bot around Stockfish's lowest level and the learned one a few hundred points below.
+
+## Training against Stockfish with visualization
+
+```bash
+python trening_okno.py
+```
+
+Opens a window where our learned bot plays Stockfish game after game:
+
+- the current game is shown live on the board
+- after every game the bot learns from it (the same TD(lambda) as `trening.py`) and `vahy.json` is saved right away, so `PC naučený` in the game always uses the latest weights (a backup is written to `vahy_zaloha.json` on start)
+- graphs show the learned piece values over time (dashed lines = textbook values) and Stockfish's Elo together with the bot's estimated Elo (performance rating over the last 20 games)
+- **automatic difficulty (curriculum)**: when the bot scores at least 50 % in the last 10 games at the current level, Stockfish gets 100 Elo stronger. `Elo -` / `Elo +` change it by hand, `Pauza` (or space) pauses.
+- the history is kept in `trening_stockfish.json`, so the graphs continue next time (`--od-zaciatku` starts them over)
+
+Options: `--cas` (seconds per move for our bot, default 0.5), `--cas-sf` (Stockfish, default 0.2), `--elo`, `--krok`, `--okno`, `--alfa`. Learning from games against a stronger opponent is slow, because at first the bot mostly loses; fast self-play training stays in `trening.py`.
+
 ## Requirements
 
 - Python 3.x
 - [pygame-ce](https://pyga.me/) (the Community Edition - it supports newer Python versions and the `load_sized_svg` function used to render sharp pieces)
 
-- optional: [python-chess](https://python-chess.readthedocs.io/) for the opening book in the Slovak version
+- optional: [python-chess](https://python-chess.readthedocs.io/) for the opening book and Stockfish in the Slovak version
+- optional: [Stockfish](https://stockfishchess.org/download/) for the Stockfish opponent and `trening_okno.py`
 
 ```bash
 python -m pip install pygame-ce
@@ -169,6 +194,8 @@ The board is represented as a list of 8 lists of 8 characters. Uppercase letters
 - `vahy.json` - the learned weights
 - `databaza.py` - opening book lookup and the Lichess endgame tablebase
 - `vyrob_knihu.py` - builds `kniha.bin` (Polyglot opening book) and `otvorenia.json` (opening names)
+- `stockfish_hrac.py` - finds and runs Stockfish over UCI, sets its Elo
+- `trening_okno.py` - training against Stockfish with live board, graphs and automatic Elo increase
 
 ## Possible future improvements
 
