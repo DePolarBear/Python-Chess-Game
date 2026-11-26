@@ -19,6 +19,7 @@ VYSKA = DOSKA                # výška okna = výška dosky
 CAS_NA_TAH = 1.5             # koľko sekúnd premýšľa počítač nad jedným ťahom
 CAS_STOCKFISH = 0.5          # koľko sekúnd premýšľa Stockfish
 KROK_ELO = 100               # o koľko sa mení sila Stockfishu tlačidlami - a +
+CASY = [1, 3, 5, 10, 15, 30, 60, None]   # hrací čas v minútach na hráča, None = bez časového limitu
 
 # Farby políčok (RGB)
 SVETLA = (240, 217, 181)        # svetlé pole
@@ -60,6 +61,10 @@ tabulky_pc = {"rucny": ai.priprav_tabulku(ai.rucne_vahy())}
 naucene_vahy = ai.nacitaj_vahy(os.path.join(PRIECINOK, "vahy.json"))
 if naucene_vahy is not None:
     tabulky_pc["naucny"] = ai.priprav_tabulku(naucene_vahy)
+# váhy s najlepším výkonom z tréningu proti Stockfishu (trening_okno.py)
+najlepsie_vahy = ai.nacitaj_vahy(os.path.join(PRIECINOK, "vahy_najlepsie.json"))
+if najlepsie_vahy is not None:
+    tabulky_pc["najlepsi"] = ai.priprav_tabulku(najlepsie_vahy)
 
 # Stockfish (ak je stiahnutý v priečinku stockfish/ a je nainštalovaný python-chess)
 sf = stockfish_hrac.spusti_stockfish()
@@ -67,7 +72,8 @@ sf = stockfish_hrac.spusti_stockfish()
 MOZNOSTI_HRACA = ["clovek"] + list(tabulky_pc.keys())     # medzi týmito sa prepína tlačidlom
 if sf is not None:
     MOZNOSTI_HRACA.append("stockfish")
-NAZVY_HRACOV = {"clovek": "Človek", "rucny": "PC ručný", "naucny": "PC naučený", "stockfish": "Stockfish"}
+NAZVY_HRACOV = {"clovek": "Človek", "rucny": "PC ručný", "naucny": "PC naučený", "najlepsi": "PC najlepší",
+                "stockfish": "Stockfish"}
 
 
 def nakresli_dosku():
@@ -174,17 +180,33 @@ def nakresli_text_v_paneli(text, y, farba=(200, 200, 200), font=None):
     obr = font.render(text, True, farba)
     screen.blit(obr, (DOSKA + PANEL // 2 - obr.get_width() // 2, y))
 
+def format_casu(cas):
+    if cas is None:
+        return "--:--"                  # hra bez časového limitu
+    sekundy = int(cas)
+    return f"{sekundy // 60}:{sekundy % 60:02d}"
+
+def popis_casu(minuty):
+    if minuty is None:
+        return "bez limitu"
+    return f"{minuty} min"
+
+def zaciatocny_cas():
+    # čas na hráča v sekundách podľa nastavenia (None = bez limitu)
+    minuty = CASY[cas_index]
+    if minuty is None:
+        return None
+    return minuty * 60.0
+
 def nakresli_cas():
     # čierny - úplne hore, vycentrovaný
-    cb = int(cas_b)
-    text_b = f"{cb // 60}:{cb % 60:02d}"
+    text_b = format_casu(cas_b)
     obr_b = pismo.render(text_b, True, (255, 255, 255))
     xb = DOSKA + PANEL // 2 - obr_b.get_width() // 2
     screen.blit(obr_b, (xb, 20))
 
     # biely - úplne dole, vycentrovaný
-    cw = int(cas_w)
-    text_w = f"{cw // 60}:{cw % 60:02d}"
+    text_w = format_casu(cas_w)
     obr_w = pismo.render(text_w, True, (255, 255, 255))
     xw = DOSKA + PANEL // 2 - obr_w.get_width() // 2
     yw = VYSKA - 20 - obr_w.get_height()
@@ -196,6 +218,11 @@ def nakresli_cas():
     tx = restart_btn.centerx - text_btn.get_width() // 2
     ty = restart_btn.centery - text_btn.get_height() // 2
     screen.blit(text_btn, (tx, ty))
+
+    # nastavenie hracieho času (kliknutím sa prepína)
+    nakresli_tlacidlo(cas_btn, "Čas: " + popis_casu(CASY[cas_index]))
+    if hra_bezi and CASY[cas_index] != cas_partie:
+        nakresli_text_v_paneli("platí od Restartu", cas_btn.bottom + 2, (255, 220, 0), info_pismo)
 
 def nakresli_elo(farba, minus_btn, plus_btn):
     # pod tlačidlom Stockfishu: [-] Elo [+]
@@ -277,8 +304,10 @@ def pc_premysla(kopia_stavu, hrac, elo, vysledok):
 stav = novy_stav()                 # doska, kto je na ťahu, rošády, en passant
 legalne = vsetky_tahy(stav)        # legálne ťahy hráča na ťahu
 hra_bezi = False      # časovač beží až po prvom ťahu
-cas_w = 600.0      # biely - 10 minút v sekundách
-cas_b = 600.0      # čierny - 10 minút v sekundách
+cas_index = CASY.index(10)      # predvolený čas: 10 minút
+cas_partie = CASY[cas_index]    # s akým časom sa hrá práve rozohraná partia
+cas_w = zaciatocny_cas()        # biely - zostávajúci čas v sekundách (None = bez limitu)
+cas_b = zaciatocny_cas()        # čierny
 running = True
 vybrane = None
 posledny_tah = None
@@ -297,6 +326,7 @@ pc_vysledok = {}       # sem vlákno zapíše vybraný ťah
 pc_pre_stav = None     # pre ktorý stav počítač premýšľa (keby medzitým niekto dal Restart)
 
 restart_btn = pygame.Rect(DOSKA + PANEL // 2 - 80, VYSKA // 2 - 25, 160, 50)
+cas_btn = pygame.Rect(DOSKA + 10, restart_btn.top - 64, PANEL - 20, 40)
 cierny_btn = pygame.Rect(DOSKA + 10, 150, PANEL - 20, 44)
 biely_btn = pygame.Rect(DOSKA + 10, VYSKA - 180, PANEL - 20, 44)
 # malé tlačidlá na silu Stockfishu (pod tlačidlom hráča, kreslia sa len pri Stockfishe)
@@ -322,8 +352,16 @@ while running:
                 otvorenie = None
                 koniec = None
                 hra_bezi = False
-                cas_w = 600.0
-                cas_b = 600.0
+                cas_partie = CASY[cas_index]
+                cas_w = zaciatocny_cas()
+                cas_b = zaciatocny_cas()
+            elif cas_btn.collidepoint(mysx, mysy):
+                # ďalší hrací čas v poradí; ak sa ešte nehrá, platí hneď, inak od Restartu
+                cas_index = (cas_index + 1) % len(CASY)
+                if not hra_bezi:
+                    cas_partie = CASY[cas_index]
+                    cas_w = zaciatocny_cas()
+                    cas_b = zaciatocny_cas()
             elif cierny_btn.collidepoint(mysx, mysy) or biely_btn.collidepoint(mysx, mysy):
                 # prepni na ďalšiu možnosť v poradí (človek -> PC ručný -> PC naučený -> človek)
                 farba = "b" if cierny_btn.collidepoint(mysx, mysy) else "w"
@@ -373,7 +411,7 @@ while running:
         titulok = "Na tahu: cierny"
     if otvorenie is not None:
         titulok = titulok + "   |   " + otvorenie
-    if koniec is None and hra_bezi:
+    if koniec is None and hra_bezi and cas_w is not None:
         if stav.na_tahu == "w":
             cas_w = cas_w - sekundy
         else:

@@ -35,7 +35,7 @@ Every piece follows correct chess movement, validated in `is_move_valid`:
 - **Pawn promotion** - a pawn reaching the far rank is automatically promoted to a queen.
 
 ### Game clock and side panel
-- **10-minute clock per player**, counting down only for the side to move.
+- **Clock per player**, counting down only for the side to move: 10 minutes by default (English version), in the Slovak version selectable with the `Čas:` button (1, 3, 5, 10, 15, 30, 60 minutes or no limit). A change made during a game applies after Restart.
 - The clock starts on the **first move**, not when the window opens.
 - Time is displayed as `M:SS` in a **side panel** to the right of the board (black's clock at the top, white's at the bottom).
 - Running out of time ends the game.
@@ -45,7 +45,7 @@ Every piece follows correct chess movement, validated in `is_move_valid`:
 - A **Restart** button in the panel resets the board, clocks and all state at any time.
 
 ### Computer opponent (Slovak version)
-- Each side can be played by a **human**, the **hand-tuned PC** or the **learned PC**. Click the `Biely:` / `Čierny:` buttons in the panel to switch (you can even let two bots play each other).
+- Each side can be played by a **human**, the **hand-tuned PC**, the **learned PC** (latest weights from `vahy.json`), the **best PC** (the weights with the best performance against Stockfish, `vahy_najlepsie.json`, shown once `trening_okno.py` has created it) or **Stockfish**. Click the `Biely:` / `Čierny:` buttons in the panel to switch (you can even let two bots play each other).
 - The bot uses **minimax with alpha-beta pruning**, iterative deepening (about 1.5 s per move) and a capture search at the end so it does not stop in the middle of an exchange.
 - The bot thinks in a background thread, so the window stays responsive and its thinking time runs on its own clock.
 - The last move is highlighted in yellow so you can see what the computer played.
@@ -186,6 +186,7 @@ python PythonChessGameEN.py
 - Selecting the wrong-color piece or clicking the panel does nothing.
 - Castle by moving the **king two squares** toward a rook.
 - **Restart** button resets the game at any time.
+- **Čas:** button (Slovak version) cycles through the time controls.
 
 ## How the code is organized
 
